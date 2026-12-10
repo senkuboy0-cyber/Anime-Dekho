@@ -161,7 +161,7 @@ class HindiAnimesZoneProvider : MainAPI() {
 
             val rawTitle = a.attr("title").ifBlank { a.text() }.trim()
             if (rawTitle.isBlank()) return@mapNotNull null
-            val title = cleanTitle(rawTitle)
+            val title = displayTitle(rawTitle)
 
             val img = card.selectFirst("img")
             val poster = img?.attr("data-src")?.takeIf { it.startsWith("http") }
@@ -241,6 +241,38 @@ class HindiAnimesZoneProvider : MainAPI() {
             .minOrNull()
         if (bracketIndex != null) t = t.substring(0, bracketIndex)
         return t.trim().trimEnd('-', '|').trim()
+    }
+
+    /**
+     * A leading bracket group such as "(18+)" is part of the on-site title but
+     * must not be sent to TMDB. Splits it off and returns (tagOrNull, rest):
+     *   "(18+) Adams Sweet Agony (2025) Multi Audio 480p" -> ("(18+)", "Adams Sweet Agony (2025) Multi Audio 480p")
+     */
+    private fun splitLeadingTag(raw: String): Pair<String?, String> {
+        val t = raw.trim()
+        val m = Regex("""^(\([^)]*\)|\{[^}]*\})\s*""").find(t) ?: return null to t
+        val tag = m.groupValues[1]
+        return tag to t.removePrefix(tag).trim()
+    }
+
+    /**
+     * Title shown in the app. A leading bracket tag is PRESERVED:
+     *   "(18+) Adams Sweet Agony (2025) Multi Audio 480p" -> "(18+) Adams Sweet Agony"
+     */
+    private fun displayTitle(raw: String): String {
+        val (tag, rest) = splitLeadingTag(raw)
+        val cleaned = cleanTitle(rest)
+        if (tag == null) return cleaned
+        return if (cleaned.isBlank()) raw.trim() else "$tag $cleaned"
+    }
+
+    /**
+     * Title used for the TMDB search. A leading bracket tag is STRIPPED:
+     *   "(18+) Adams Sweet Agony (2025) Multi Audio 480p" -> "Adams Sweet Agony"
+     */
+    private fun searchTitle(raw: String): String {
+        val (_, rest) = splitLeadingTag(raw)
+        return cleanTitle(rest)
     }
 
     /** "Season 7" in the raw title -> 7 (episodes keep their global numbering). */
@@ -381,7 +413,8 @@ class HindiAnimesZoneProvider : MainAPI() {
                 ?.substringBefore(" - Hindi Anime Zone")?.trim()
             ?: url.trimEnd('/').substringAfterLast("/").replace("-", " ")
 
-        val clean = cleanTitle(rawTitle)
+        val display = displayTitle(rawTitle)
+        val clean = searchTitle(rawTitle)
         val year = yearFromTitle(rawTitle)
         val plot = document.selectFirst(".haz-synopsis-text")?.text()?.trim()
             ?: document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
@@ -402,7 +435,7 @@ class HindiAnimesZoneProvider : MainAPI() {
 
         if (!isSeries) {
             val data = blocks.flatMap { it.links }.distinct().joinToString("\n")
-            return newMovieLoadResponse(clean, url, TvType.Movie, data) {
+            return newMovieLoadResponse(display, url, TvType.Movie, data) {
                 this.posterUrl = poster
                 this.backgroundPosterUrl = backdrop
                 this.plot = plot
@@ -435,7 +468,7 @@ class HindiAnimesZoneProvider : MainAPI() {
             }
         }
 
-        return newTvSeriesLoadResponse(clean, url, TvType.TvSeries, episodes) {
+        return newTvSeriesLoadResponse(display, url, TvType.TvSeries, episodes) {
             this.posterUrl = poster
             this.backgroundPosterUrl = backdrop
             this.plot = plot
@@ -466,6 +499,10 @@ class HindiAnimesZoneProvider : MainAPI() {
             .filter { it.startsWith("http") }
             .distinct()
         if (urls.isEmpty()) return false
+
+        // localhost proxy urls are unreachable for cast receivers (Chromecast / TV);
+        // emit direct urls there instead (seeking is lost, playback is not)
+        GDriveProxy.forceDirect = isCasting
 
         // one parallel chain per quality page (a movie usually has 3-4)
         val results = coroutineScope {
