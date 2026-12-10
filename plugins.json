@@ -51,14 +51,14 @@
     {
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/HindiAnimesZoneProvider.cs3",
         "status": 1,
-        "version": 3,
+        "version": 4,
         "name": "HindiAnimesZoneProvider",
         "internalName": "HindiAnimesZoneProvider",
         "authors": [
             "senkuboy0-cyber"
         ],
         "description": "HindiAnimesZone: multi-audio anime, series, movies and Hindi fan-dubs with GDFlix, FilePress, GDShare and PixelDrain download servers.",
-        "fileSize": 129537,
+        "fileSize": 132153,
         "repositoryUrl": "https://github.com/senkuboy0-cyber/Anime-Dekho",
         "language": "hi",
         "tvTypes": [
@@ -70,7 +70,7 @@
         ],
         "iconUrl": "https://t3.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://hindianimeszone.com/&size=128",
         "apiVersion": 1,
-        "fileHash": "sha256-5ad81c47ee3c358f0e23d2b6f2f7902018d6410edde60afcf801814f8161798d"
+        "fileHash": "sha256-5bbfdbcd0163a1f9edb483a134d4695f39ffe70d94ffd2c62332f1e1d4290e0b"
     },
     {
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/MyAnimesProvider.cs3",
