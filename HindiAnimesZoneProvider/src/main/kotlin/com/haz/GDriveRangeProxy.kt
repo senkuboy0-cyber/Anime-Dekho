@@ -1,13 +1,18 @@
 package com.haz
 
-import fi.iki.elonen.NanoHTTPD
 import java.io.BufferedInputStream
-import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
-import java.net.URLEncoder
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * GDriveRangeProxy - a tiny local HTTP proxy that makes Range-less upstream
@@ -20,17 +25,26 @@ import java.net.URLEncoder
  * ExoPlayer needs 206 + Content-Range to open and seek a stream, so the
  * raw URL cannot be played directly.
  *
- * HOW (and why it was rewritten):
- *  1. GET /?url=<encoded upstream> is served on a localhost port.
+ * IMPLEMENTATION NOTES (why there is no NanoHTTPD any more):
+ *  - NanoHTTPD was previously pulled in with
+ *      implementation("org.nanohttpd:nanohttpd:2.3.1")
+ *    but the CloudStream gradle plugin only dexes the project's own
+ *    classes into the .cs3 (compileDex input = compileDebugKotlin output),
+ *    and the app itself does not ship fi.iki.elonen classes. At runtime the
+ *    plugin therefore died with NoClassDefFoundError: fi/iki/elonen/NanoHTTPD
+ *    the moment the proxy was touched, which killed every extractor of this
+ *    plugin at once. The server is now a self-contained raw-socket HTTP/1.1
+ *    implementation using only java.net/java.io, so everything it needs is
+ *    dexed into the plugin itself.
+ *
+ * HOW:
+ *  1. A ServerSocket listens on a localhost port; every accepted socket is
+ *     handled by a small worker pool. Only the request line + headers are
+ *     parsed (GET/HEAD carry no body).
  *  2. The upstream is probed with a HEAD request (no body download) and its
  *     {size, mime, disposition} are cached briefly.
- *  3. Every response carries EXACTLY ONE framing header. The old
- *     implementation used newChunkedResponse() plus a manual Content-Length
- *     header, which made NanoHTTPD send BOTH "Transfer-Encoding: chunked"
- *     AND "Content-Length" - an HTTP/1.1 protocol violation (RFC 7230) that
- *     strict HTTP stacks (Cronet/Chromium, strict OkHttp builds) reject,
- *     surfacing in CloudStream as a "remote error". All responses are now
- *     fixed-length: a single Content-Length header and never chunked.
+ *  3. Every response carries EXACTLY ONE framing header (Content-Length),
+ *     never Transfer-Encoding, so no strict HTTP stack can reject it.
  *  4. One sequential upstream connection is shared per URL. Forward reads
  *     (offset >= current position) continue on the same connection, so
  *     sequential playback and forward seeks cost no extra upstream request.
@@ -38,21 +52,15 @@ import java.net.URLEncoder
  *     the requested offset (the upstream cannot skip server-side).
  *  5. A new client request may "steal" the shared stream from an abandoned
  *     one: opening at a different offset disconnects the previous
- *     connection, which immediately unblocks the displaced session thread
+ *     connection, which immediately unblocks the displaced worker thread
  *     (no deadlocks, no stuck locks).
- *  6. Client aborts (ExoPlayer closes connections whenever it seeks) are
- *     normal and are handled silently.
- *  7. Every response is sent with "Connection: close" so a truncated
- *     response (upstream died mid-stream) can never desync the framing of
- *     the next request on the same socket.
- *
- * Notes:
- *  - Upstream URLs from these providers are short-lived (~minutes). Resolve
- *    a fresh one, then immediately hand the proxy url to the player.
- *  - Deliberately stays on HttpURLConnection so the file can be dropped into
- *    any extension without extra dependencies (besides NanoHTTPD itself).
+ *  6. Client aborts (ExoPlayer drops the socket whenever it seeks) are
+ *     normal and handled silently.
+ *  7. Every response is sent with "Connection: close" and the socket is
+ *     closed afterwards, so a truncated response can never desync the
+ *     framing of a following request on the same socket.
  */
-class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
+class GDriveRangeProxy(port: Int) : Runnable {
 
     companion object {
         private const val UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -62,6 +70,7 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
         private const val META_TTL_MS = 60_000L
         private const val IDLE_STREAM_TTL_MS = 180_000L
         private const val UPSTREAM_BUFFER = 64 * 1024
+        private const val CLIENT_HEAD_TIMEOUT_MS = 20_000
         private val EMPTY_RANGE = LongArray(0)
     }
 
@@ -73,6 +82,35 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
 
     private val streamsLock = Any()
     private val streams = HashMap<String, UpstreamStream>()
+
+    private val pool: ExecutorService = Executors.newCachedThreadPool { r ->
+        Thread(r, "gdrive-proxy-worker").apply { isDaemon = true }
+    }
+
+    private val server = ServerSocket(port, 50, InetSocketAddress("127.0.0.1", port).address)
+
+    override fun run() {
+        while (!server.isClosed) {
+            try {
+                val client = server.accept()
+                pool.execute { serveConnection(client) }
+            } catch (e: Exception) {
+                if (server.isClosed) return
+            }
+        }
+    }
+
+    fun stop() {
+        runCatching { server.close() }
+        synchronized(streamsLock) {
+            streams.values.forEach { it.close() }
+            streams.clear()
+        }
+        synchronized(metaLock) {
+            metaCache.clear()
+            metaAt.clear()
+        }
+    }
 
     // ------------------------------------------------------------- upstream
 
@@ -91,7 +129,7 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
         if (size <= 0) {
             conn.getHeaderField("Content-Length")?.toLongOrNull()?.let { size = it }
         }
-        if (size <= 0) throw IllegalStateException("upstream reports no size")
+        if (size <= 0) throw IOException("upstream reports no size")
         return Meta(
             size,
             conn.contentType ?: "application/octet-stream",
@@ -104,7 +142,7 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
         try {
             conn.requestMethod = method
             val code = conn.responseCode
-            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            if (code !in 200..299) throw IOException("HTTP $code")
             return readMeta(conn)
         } finally {
             conn.disconnect()
@@ -154,7 +192,7 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
     /**
      * One sequential upstream connection per URL, shared by consecutive
      * client requests. [open] claims the stream for a request; while claimed
-     * the session reads through [Session.read], which advances [pos]. A new
+     * the worker reads through [Session.read], which advances [pos]. A new
      * [open] may displace (disconnect) the current connection when it cannot
      * be reused, which instantly unblocks the displaced reader.
      */
@@ -315,7 +353,7 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
                 val i = BufferedInputStream(c.inputStream, UPSTREAM_BUFFER)
                 inStream = i
                 if (offset > 0 && !skipFully(i, offset)) {
-                    throw IllegalStateException("upstream ended before the requested offset")
+                    throw IOException("upstream ended before the requested offset")
                 }
             } catch (e: Exception) {
                 runCatching { inStream?.close() }
@@ -365,7 +403,7 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
      * Parses a single-range "bytes=" header.
      * null        = no / ignorable range header (serve 200)
      * EMPTY_RANGE = unsatisfiable (serve 416)
-     * else        = long[]{start, end}
+     * else        = longArrayOf(start, end)
      */
     private fun parseRangeHeader(header: String?, total: Long): LongArray? {
         if (header.isNullOrBlank()) return null
@@ -404,136 +442,193 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
 
     // ------------------------------------------------------------ serving
 
-    private fun targetUrl(session: IHTTPSession): String? {
-        val path = session.uri ?: return null
-        if (path == "/" || path.isEmpty()) {
-            val url = session.parameters["url"]?.firstOrNull() ?: return null
-            return url.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    private class RequestHead(val method: String, val target: String, val headers: Map<String, String>)
+
+    /** Reads and parses the request line + headers; null on immediate EOF. */
+    private fun readRequestHead(input: InputStream): RequestHead? {
+        val head = ByteArray(8192)
+        var len = 0
+        while (true) {
+            if (len >= head.size) return null            // header too large
+            val n = input.read(head, len, head.size - len)
+            if (n < 0) {
+                if (len == 0) return null                 // clean EOF before anything
+                throw IOException("eof inside request head")
+            }
+            len += n
+            // look for \r\n\r\n inside the first (len) bytes
+            val text = String(head, 0, len, StandardCharsets.ISO_8859_1)
+            val end = text.indexOf("\r\n\r\n")
+            if (end >= 0) {
+                val lines = text.substring(0, end).split("\r\n")
+                val requestLine = lines.firstOrNull() ?: return null
+                val parts = requestLine.split(" ")
+                if (parts.size < 3) return null
+                val headers = HashMap<String, String>()
+                for (i in 1 until lines.size) {
+                    val line = lines[i]
+                    val c = line.indexOf(':')
+                    if (c <= 0) continue
+                    headers[line.substring(0, c).trim().lowercase()] = line.substring(c + 1).trim()
+                }
+                return RequestHead(parts[0].uppercase(), parts[1], headers)
+            }
+        }
+    }
+
+    /** ?url= extractor: url-encoded absolute http(s) url. */
+    private fun targetUrl(target: String): String? {
+        val q = target.indexOf('?')
+        if (q < 0) return null
+        for (pair in target.substring(q + 1).split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            if (pair.substring(0, eq) != "url") continue
+            val value = try {
+                URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+            } catch (e: Exception) {
+                continue
+            }
+            if (value.startsWith("http://") || value.startsWith("https://")) return value
         }
         return null
     }
 
-    private fun errorResponse(status: Response.IStatus, message: String): Response {
-        val r = newFixedLengthResponse(status, "text/plain", message)
-        r.closeConnection(true)
-        return r
+    private fun serveConnection(client: Socket) {
+        try {
+            client.soTimeout = CLIENT_HEAD_TIMEOUT_MS
+            client.tcpNoDelay = true
+            val input = client.getInputStream()
+            val out = client.getOutputStream()
+            val head = readRequestHead(input) ?: return
+            handle(client, head, out)
+        } catch (e: Exception) {
+            // client aborted mid-head or sent garbage; nothing to answer
+        } finally {
+            runCatching { client.close() }
+        }
     }
 
-    override fun serve(session: IHTTPSession): Response {
-        val url = targetUrl(session)
-            ?: return errorResponse(Response.Status.BAD_REQUEST, "missing ?url=")
+    private fun handle(client: Socket, head: RequestHead, out: OutputStream) {
+        val url = targetUrl(head.target)
+        if (url == null) {
+            writeSimple(out, 400, "Bad Request", "missing ?url=")
+            return
+        }
 
         val meta = try {
             probe(url)
         } catch (e: Exception) {
-            return errorResponse(
-                Response.Status.INTERNAL_ERROR,
-                "upstream unavailable: ${e.message}"
-            )
+            writeSimple(out, 502, "Bad Gateway", "upstream unavailable: ${e.message}")
+            return
         }
 
-        val range = parseRangeHeader(session.headers["range"], meta.size)
+        val range = parseRangeHeader(head.headers["range"], meta.size)
         if (range != null && range.isEmpty()) {
-            val r = newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, "text/plain", "")
-            r.addHeader("Content-Range", "bytes */${meta.size}")
-            r.closeConnection(true)
-            return r
+            val h = buildString {
+                append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                append("Content-Type: text/plain\r\n")
+                append("Content-Length: 0\r\n")
+                append("Content-Range: bytes */${meta.size}\r\n")
+                append("Accept-Ranges: bytes\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            writeAll(out, h.toByteArray(StandardCharsets.ISO_8859_1))
+            return
         }
 
         val start: Long
         val end: Long
-        val status: Response.IStatus
+        val code: Int
+        val reason: String
         if (range == null) {
             start = 0
             end = meta.size - 1
-            status = Response.Status.OK
+            code = 200
+            reason = "OK"
         } else {
             start = range[0]
             end = range[1]
-            status = Response.Status.PARTIAL_CONTENT
+            code = 206
+            reason = "Partial Content"
         }
         val length = end - start + 1
 
-        if (session.method == Method.HEAD) {
-            // contentLength = the range length so exactly ONE Content-Length
-            // header is printed; the empty stream guarantees no body for HEAD.
-            val r = newFixedLengthResponse(
-                status, meta.mime, ByteArrayInputStream(ByteArray(0)), length
-            )
-            r.addHeader("Accept-Ranges", "bytes")
-            if (range != null) r.addHeader("Content-Range", "bytes ${start}-${end}/${meta.size}")
-            if (meta.disposition.isNotEmpty()) r.addHeader("Content-Disposition", meta.disposition)
-            r.closeConnection(true)
-            return r
-        }
-        if (session.method != Method.GET) {
-            return errorResponse(Response.Status.METHOD_NOT_ALLOWED, "GET/HEAD only")
+        val baseHeaders = buildString {
+            append("HTTP/1.1 $code $reason\r\n")
+            append("Content-Type: ${meta.mime}\r\n")
+            append("Content-Length: $length\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            if (range != null) append("Content-Range: bytes $start-$end/${meta.size}\r\n")
+            if (meta.disposition.isNotEmpty()) append("Content-Disposition: ${meta.disposition}\r\n")
+            append("Connection: close\r\n\r\n")
         }
 
+        if (head.method == "HEAD") {
+            // headers only, exactly one Content-Length, no body
+            writeAll(out, baseHeaders.toByteArray(StandardCharsets.ISO_8859_1))
+            return
+        }
+        if (head.method != "GET") {
+            writeSimple(out, 405, "Method Not Allowed", "GET/HEAD only")
+            return
+        }
+
+        writeAll(out, baseHeaders.toByteArray(StandardCharsets.ISO_8859_1))
+
+        // stream the body with client-abort detection
         val shared = streamFor(url)
-
-        val pipe = object : InputStream() {
-            private var active: UpstreamStream.Session? = null
-            private var remaining = length
-            private var done = false
-
-            private fun ensureOpen(): Boolean {
-                if (done) return false
-                if (active == null) {
-                    active = shared.open(start)
-                    if (active == null) {
-                        done = true
-                        return false
-                    }
-                }
-                return true
-            }
-
-            private fun finish() {
-                if (done) return
-                done = true
-                active?.release()
-                active = null
-            }
-
-            override fun read(): Int {
-                val one = ByteArray(1)
-                val n = try {
-                    read(one, 0, 1)
-                } catch (e: Exception) {
-                    return -1
-                }
-                return if (n <= 0) -1 else one[0].toInt() and 0xFF
-            }
-
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                if (remaining <= 0) {
-                    finish()
-                    return -1
-                }
-                if (!ensureOpen()) return -1
-                val want = minOf(len.toLong(), remaining).toInt()
-                val n = active?.read(b, off, want) ?: -1
-                if (n <= 0) {
-                    finish()
-                    return -1
+        var session: UpstreamStream.Session? = null
+        val buf = ByteArray(UPSTREAM_BUFFER)
+        var remaining = length
+        try {
+            val s = shared.open(start) ?: return   // upstream unusable; the socket closes
+            session = s
+            while (remaining > 0) {
+                val want = minOf(buf.size.toLong(), remaining).toInt()
+                val n = s.read(buf, 0, want)
+                if (n <= 0) break
+                try {
+                    writeAll(out, buf, n)
+                } catch (e: IOException) {
+                    // client aborted (ExoPlayer dropped the socket) - normal on seeks
+                    s.abandon()
+                    return
                 }
                 remaining -= n
-                if (remaining == 0L) finish()   // release the stream early for reuse
-                return n
             }
-
-            override fun close() {
-                finish()
-            }
+            if (remaining == 0L) s.release() else s.abandon()
+        } catch (e: Exception) {
+            session?.abandon()
         }
+        // Connection: close was promised, so the finally in serveConnection closes the socket
+    }
 
-        val r = newFixedLengthResponse(status, meta.mime, pipe, length)
-        r.addHeader("Accept-Ranges", "bytes")
-        if (range != null) r.addHeader("Content-Range", "bytes ${start}-${end}/${meta.size}")
-        if (meta.disposition.isNotEmpty()) r.addHeader("Content-Disposition", meta.disposition)
-        r.closeConnection(true)
-        return r
+    private fun writeSimple(out: OutputStream, code: Int, reason: String, message: String) {
+        try {
+            val body = message.toByteArray(StandardCharsets.UTF_8)
+            val h = buildString {
+                append("HTTP/1.1 $code $reason\r\n")
+                append("Content-Type: text/plain; charset=utf-8\r\n")
+                append("Content-Length: ${body.size}\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            out.write(h.toByteArray(StandardCharsets.ISO_8859_1))
+            out.write(body)
+            out.flush()
+        } catch (e: Exception) {
+            // client went away; nothing to do
+        }
+    }
+
+    private fun writeAll(out: OutputStream, data: ByteArray) {
+        out.write(data)
+        out.flush()
+    }
+
+    private fun writeAll(out: OutputStream, data: ByteArray, len: Int) {
+        out.write(data, 0, len)
+        out.flush()
     }
 }
 
@@ -542,6 +637,7 @@ class GDriveRangeProxy(port: Int) : NanoHTTPD("127.0.0.1", port) {
  * use and rebuilds it if it ever dies.
  */
 object GDriveProxy {
+    @Volatile private var thread: Thread? = null
     @Volatile private var proxy: GDriveRangeProxy? = null
     @Volatile private var port: Int = 0
 
@@ -553,20 +649,25 @@ object GDriveProxy {
 
     @Synchronized
     private fun ensureStarted(): Boolean {
-        proxy?.takeIf { it.isAlive }?.let { return true }
+        proxy?.let { return true }
         val freePort = try {
             ServerSocket(0).use { it.localPort }
         } catch (e: Exception) {
             return false
         }
         return try {
-            proxy = GDriveRangeProxy(freePort).apply {
-                start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
+            val p = GDriveRangeProxy(freePort)
+            val t = Thread(p, "gdrive-proxy-acceptor").apply {
+                isDaemon = true
+                start()
             }
+            proxy = p
+            thread = t
             port = freePort
             true
         } catch (e: Exception) {
             proxy = null
+            thread = null
             false
         }
     }
@@ -585,7 +686,7 @@ object GDriveProxy {
             false
         }
         return if (started) {
-            "http://127.0.0.1:$port/?url=" + URLEncoder.encode(directUrl, "UTF-8")
+            "http://127.0.0.1:$port/?url=" + java.net.URLEncoder.encode(directUrl, "UTF-8")
         } else {
             directUrl
         }
