@@ -27,14 +27,14 @@
     {
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/HianimeProvider.cs3",
         "status": 1,
-        "version": 2,
+        "version": 3,
         "name": "HianimeProvider",
         "internalName": "HianimeProvider",
         "authors": [
             "senkuboy0-cyber"
         ],
         "description": "HiAnime: sub and dub anime series and movies.",
-        "fileSize": 51731,
+        "fileSize": 51733,
         "repositoryUrl": "https://github.com/senkuboy0-cyber/Anime-Dekho",
         "language": "en",
         "tvTypes": [
@@ -43,10 +43,10 @@
         ],
         "iconUrl": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/refs/heads/main/assets/icons/HiAnime.png",
         "apiVersion": 1,
-        "fileHash": "sha256-50f4d8334743d1d7843a1efa56023cafbea93203e4e0b537c3599cf90833e529",
+        "fileHash": "sha256-ad368c151b8676356f3fb131f9aef9838b028730d1d142305778dff81dbdab09",
         "jarFileSize": 212208,
         "jarUrl": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/HianimeProvider.jar",
-        "jarHash": "sha256-583243ad4f7c6ae59bd4de817ce19b8b41fcd356080ea8ba32f6dc759dc1c0c0"
+        "jarHash": "sha256-1fb98fe6d6ffff51f19c0645104d45f89acc213e2f0c9a1ce02639589799a228"
     },
     {
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/HindiAnimesZoneProvider.cs3",
