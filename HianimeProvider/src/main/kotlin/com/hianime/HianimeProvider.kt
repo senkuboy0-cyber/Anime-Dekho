@@ -28,7 +28,7 @@ import java.util.Base64
 //   TMDB       title logo by id
 //   No MAL id  TMDB title search with a cleaned title -> backdrop + title logo only
 class HianimeProvider : MainAPI() {
-    override var mainUrl = "https://hianime.at"
+    override var mainUrl = "https://hianime.fm"
     override var name = "HiAnime"
     override val hasMainPage = true
     override var lang = "en"
