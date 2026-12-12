@@ -2,14 +2,14 @@
     {
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/AnikotoProvider.cs3",
         "status": 1,
-        "version": 2,
+        "version": 4,
         "name": "AnikotoProvider",
         "internalName": "AnikotoProvider",
         "authors": [
             "senkuboy0-cyber"
         ],
         "description": "Anikoto: sub and dub anime series and movies.",
-        "fileSize": 52904,
+        "fileSize": 52919,
         "repositoryUrl": "https://github.com/senkuboy0-cyber/Anime-Dekho",
         "language": "en",
         "tvTypes": [
@@ -18,10 +18,10 @@
         ],
         "iconUrl": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/refs/heads/main/assets/icons/anikoto.png",
         "apiVersion": 1,
-        "fileHash": "sha256-7e40bfbcb77a5b1849235b53db915f32f4a7807a1e0d5865fc39add3574d80d4",
-        "jarFileSize": 213676,
+        "fileHash": "sha256-96372646cc88b94640e0a4cdfaa20e61923e769684ee8f5fc60189008c1e2ea0",
+        "jarFileSize": 213963,
         "jarUrl": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/AnikotoProvider.jar",
-        "jarHash": "sha256-8f1207254841bb13e0597b9e27f14c7a6bada40066366e9c1ef88c0844943e53"
+        "jarHash": "sha256-1d251e98cd1074351d7421137290fb6cf6b0842ef32a124d7da2171b321936b6"
     },
     {
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/AnimeDekhoProvider.cs3",
