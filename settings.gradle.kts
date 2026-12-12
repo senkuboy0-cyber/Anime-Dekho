@@ -1,2 +1,2 @@
 rootProject.name = "Anime-Dekho"
-include(":AnimeDekhoProvider", ":Toonstream", ":TooniboyProvider", ":MyAnimesProvider", ":OtanoxProvider", ":HianimeProvider", ":HindiAnimesZoneProvider")
+include(":AnimeDekhoProvider", ":Toonstream", ":TooniboyProvider", ":MyAnimesProvider", ":OtanoxProvider", ":HianimeProvider", ":HindiAnimesZoneProvider", ":AnikotoProvider")
