@@ -265,7 +265,7 @@ class AnikotoProvider : MainAPI() {
                 // The anchors carry no inner title span; the site shows the
                 // episode name only in the parent li's title attribute
                 // ("Episode 2"), kept here for the fallback episode name.
-                siteTitle = a.parent().attr("title").ifBlank { "" }
+                siteTitle = a.parent()?.attr("title")?.ifBlank { "" } ?: ""
             )
         }
     }
