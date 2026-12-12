@@ -155,7 +155,6 @@ class AnikotoProvider : MainAPI() {
         val year = meta["Aired"]?.let { Regex("""(\d{4})""").find(it)?.value?.toIntOrNull() }
         val duration = meta["Duration"]?.let { Regex("""(\d+)""").find(it)?.value?.toIntOrNull() }
         val score = meta["MAL"]?.toDoubleOrNull()
-        val ageRating = info.selectFirst(".meta.icons .rating")?.text()?.trim()?.ifBlank { null }
         val banner = doc.selectFirst("#player")?.attr("style")
             ?.let { Regex("""url\(['"]?([^'"]+)['"]?\)""").find(it)?.groupValues?.get(1) }
 
@@ -218,7 +217,6 @@ class AnikotoProvider : MainAPI() {
                 this.year = year
                 this.duration = duration
                 this.score = score?.let { Score.from10(it) }
-                this.ageRating = ageRating
                 this.recommendations = recommendations
                 this.actors = emptyList()
             }
@@ -232,7 +230,6 @@ class AnikotoProvider : MainAPI() {
             this.year = year
             this.duration = duration
             this.score = score?.let { Score.from10(it) }
-            this.ageRating = ageRating
             this.recommendations = recommendations
         }
     }
