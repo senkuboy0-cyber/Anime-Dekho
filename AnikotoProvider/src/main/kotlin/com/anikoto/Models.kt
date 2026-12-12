@@ -7,9 +7,11 @@ import com.fasterxml.jackson.annotation.JsonProperty
 // ---------------------------------------------------------------------------
 
 // /ajax/episode/list/{id}, /ajax/server/list, /ajax/home/widget/{name}
+// The html fragment sits in "result", not "html" (verified against the live
+// endpoints: {"status":200,"result":"<div class=\"ani items\">..."}).
 data class AjaxHtml(
     val status: Int? = null,
-    val html: String? = null,
+    val result: String? = null,
 )
 
 // /ajax/server?get={linkId}

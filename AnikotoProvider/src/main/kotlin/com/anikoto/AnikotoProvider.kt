@@ -75,7 +75,7 @@ class AnikotoProvider : MainAPI() {
         app.get(
             "$mainUrl/ajax/home/widget/$name?page=$page",
             headers = ajaxHeaders
-        ).parsedSafe<AjaxHtml>()?.html.orEmpty()
+        ).parsedSafe<AjaxHtml>()?.result.orEmpty()
 
     // ---------------------------------------------------------------- search
     override suspend fun search(query: String, page: Int): SearchResponseList {
@@ -251,7 +251,7 @@ class AnikotoProvider : MainAPI() {
         val html = app.get(
             "$mainUrl/ajax/episode/list/$animeId?vrf=${encode(vrf(animeId))}",
             headers = ajaxHeaders
-        ).parsedSafe<AjaxHtml>()?.html.orEmpty()
+        ).parsedSafe<AjaxHtml>()?.result.orEmpty()
         val doc = Jsoup.parse(html)
         return doc.select("ul.ep-range a[data-ids]").mapNotNull { a ->
             val epId = a.attr("data-id").ifBlank { return@mapNotNull null }
@@ -262,7 +262,10 @@ class AnikotoProvider : MainAPI() {
                 episodeId = epId,
                 malId = a.attr("data-mal").ifBlank { null },
                 ids = ids,
-                siteTitle = a.selectFirst("span.d-title")?.text()?.trim().orEmpty()
+                // The anchors carry no inner title span; the site shows the
+                // episode name only in the parent li's title attribute
+                // ("Episode 2"), kept here for the fallback episode name.
+                siteTitle = a.parent().attr("title").ifBlank { "" }
             )
         }
     }
@@ -408,7 +411,7 @@ class AnikotoProvider : MainAPI() {
         val html = app.get(
             "$mainUrl/ajax/server/list?servers=${encode(ids)}",
             headers = ajaxHeaders
-        ).parsedSafe<AjaxHtml>()?.html.orEmpty()
+        ).parsedSafe<AjaxHtml>()?.result.orEmpty()
         val doc = Jsoup.parse(html)
         val out = mutableListOf<ServerEntry>()
         for (div in doc.select("div.servers div.type")) {
