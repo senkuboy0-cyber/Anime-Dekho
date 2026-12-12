@@ -49,6 +49,30 @@
         "jarHash": "sha256-618ed80c417d86786769c209d629f9016dd484d663def1e4d24bd6f8636fe426"
     },
     {
+        "url": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/AnimixPlayProvider.cs3",
+        "status": 1,
+        "version": 2,
+        "name": "AnimixPlayProvider",
+        "internalName": "AnimixPlayProvider",
+        "authors": [
+            "senkuboy0-cyber"
+        ],
+        "description": "AnimixPlay: sub and dub anime series and movies.",
+        "fileSize": 60341,
+        "repositoryUrl": "https://github.com/senkuboy0-cyber/Anime-Dekho",
+        "language": "en",
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "iconUrl": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/refs/heads/main/assets/icons/AnimixPlay.png",
+        "apiVersion": 1,
+        "fileHash": "sha256-61185e52cd0199e4c96c664262c44e77eda39f8ba4d28b49efa071ae0b362b37",
+        "jarFileSize": 269563,
+        "jarUrl": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/AnimixPlayProvider.jar",
+        "jarHash": "sha256-011534310328391b3e0b77bb1065ee1a0af7848bc5b553b49f496b3db764c939"
+    },
+    {
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/Anime-Dekho/builds/HianimeProvider.cs3",
         "status": 1,
         "version": 3,
