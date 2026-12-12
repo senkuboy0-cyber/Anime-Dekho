@@ -7,7 +7,6 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
-import java.util.Base64
 
 // ---------------------------------------------------------------------------
 // AnimixPlay (animixplay.ba)
@@ -31,15 +30,18 @@ import java.util.Base64
 //               VIDSTREAM-1  -> megaplay.buzz/videojs/stream/s-2/{id}/{sub|dub}
 //               VIDSTREAM-2  -> megaplay.buzz/stream/s-2/{id}/{sub|dub}
 //               HD-1 / HD-2  -> megaplay.buzz/stream/s-2/{id}/{sub|dub}?s=cdn
+//               VIDPLAY      -> vidtube.site/stream/s-2/{id}/{sub|dub}
 //               FAST-PLAYER  -> local player page with direct video files
 //               HD           -> megaplay.su/embed.php?sid={token}
 //               MEGA         -> megavid.buzz/mal/{malId}/{ep}/{sub|dub}
 //               MEGAPLAY     -> megaplay.buzz/stream/ani/{malId}/{ep}/{sub|dub}
 //
 // Metadata
-//   MAL id     read from the MEGA / MEGAPLAY embed urls of the first episode
+//   MAL id     read from the MEGA / MEGAPLAY embed urls of the newest
+//              episode (the oldest one as a fallback)
 //   ani.zip    by MAL id: banner art and per-episode titles / descriptions
 //   TMDB       banner fallback, title search with a cleaned title
+//   Recommend  newest entries of the anime's own genres
 class AnimixPlayProvider : MainAPI() {
     override var mainUrl = "https://animixplay.ba"
     override var name = "AnimixPlay"
@@ -156,7 +158,7 @@ class AnimixPlayProvider : MainAPI() {
         }.sortedBy { it.first }
 
         // MAL id from the first episode's mega servers, then ani.zip by id.
-        val malId = siteEpisodes.firstOrNull()?.let { findMalId(it.second) }
+        val malId = findMalId(siteEpisodes)
         val zip = malId?.let { id -> runCatching { app.get("$aniZip$id").parsedSafe<AniZip>() }.getOrNull() }
 
         val background = if (zip != null) {
@@ -179,6 +181,8 @@ class AnimixPlayProvider : MainAPI() {
             }
         }
 
+        val recommendations = buildRecommendations(url, doc)
+
         if (isMovie) {
             val movieData = episodes.firstOrNull()?.data ?: return null
             return newMovieLoadResponse(title, url, TvType.AnimeMovie, movieData) {
@@ -187,6 +191,7 @@ class AnimixPlayProvider : MainAPI() {
                 this.plot = plot
                 this.year = year
                 this.score = rating?.let { Score.from10(it) }
+                this.recommendations = recommendations
             }
         }
 
@@ -196,21 +201,64 @@ class AnimixPlayProvider : MainAPI() {
             this.plot = plot
             this.year = year
             this.score = rating?.let { Score.from10(it) }
+            this.recommendations = recommendations
         }
     }
 
     // MAL id: the series page has none, but two of the episode servers build
-    // their embed urls from it, so resolve the first episode page and read the
-    // id out of the embeds of the mega labelled buttons.
-    private suspend fun findMalId(episodeUrl: String): Int? {
+    // their embed urls from it (megavid.buzz/mal/{id}/... and
+    // megaplay.buzz/stream/ani/{id}/...), so resolve episode pages and read the
+    // id out of the resolved embeds. Older / first episodes do not always carry
+    // those servers while the newest ones do, so the newest episode is checked
+    // first, then the oldest one as a fallback.
+    private suspend fun findMalId(siteEpisodes: List<Triple<Int, String, String?>>): Int? {
+        val candidates = listOfNotNull(
+            siteEpisodes.lastOrNull()?.second,
+            siteEpisodes.firstOrNull()?.second,
+        ).distinct()
+        for (episodeUrl in candidates) {
+            val id = findMalIdInEpisode(episodeUrl)
+            if (id != null) return id
+        }
+        return null
+    }
+
+    private suspend fun findMalIdInEpisode(episodeUrl: String): Int? {
         val doc = runCatching { app.get(episodeUrl).document }.getOrNull() ?: return null
-        for (button in doc.serverButtons()) {
-            if (!button.label.contains("mega", true)) continue
+        val buttons = doc.serverButtons()
+        // Servers named after the MAL id come first, the rest is a fallback.
+        val ordered = buttons.sortedByDescending { it.label.contains("mega", true) }
+        var resolvesLeft = 8
+        for (button in ordered) {
+            if (resolvesLeft-- <= 0) break
             val embed = resolveWrapper(button.wrapperUrl, episodeUrl) ?: continue
             val id = Regex("""/(?:mal|ani)/(\d+)/""").find(embed)?.groupValues?.get(1)?.toIntOrNull()
             if (id != null) return id
         }
         return null
+    }
+
+    // ------------------------------------------------------------ recommend
+    // The site has no related block on its pages, so recommendations are the
+    // newest entries of the anime's own genres (the same listing the genre
+    // categories use). The current anime itself is filtered out.
+    private suspend fun buildRecommendations(
+        currentUrl: String,
+        doc: Document
+    ): List<SearchResponse> {
+        val genres = doc.select(".genxed a[href]")
+            .mapNotNull { a -> a.attr("href").trim().trimEnd('/').substringAfterLast('/') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(2)
+        for (genre in genres) {
+            val page = runCatching { app.get(listUrl(genre, 1)).document }.getOrNull() ?: continue
+            val recs = page.cards()
+                .filter { it.url != currentUrl }
+                .take(10)
+            if (recs.isNotEmpty()) return recs
+        }
+        return emptyList()
     }
 
     // ------------------------------------------------------------- TMDB
@@ -306,10 +354,17 @@ class AnimixPlayProvider : MainAPI() {
             val audio = group.selectFirst("label")?.text()?.substringBefore(":")?.trim()?.uppercase()
                 ?.takeIf { it.isNotEmpty() } ?: "SUB"
             for (btn in group.select("button.server-button")) {
-                val packed = Regex("""value:\s*'([^']+)"""")
-                    .find(btn.attr("onclick"))?.groupValues?.get(1) ?: continue
+                val onclick = btn.attr("onclick")
+                // onclick is: loadMi({ value: '<base64>' });
+                val packed = Regex("""value:\s*'([^']+)'\s*\}""")
+                    .find(onclick)?.groupValues?.get(1)
+                    // Fallback in case the loader function ever changes:
+                    // take any long base64 blob quoted inside the attribute.
+                    ?: Regex("""['\"]([A-Za-z0-9+/=]{80,})['\"]""")
+                        .find(onclick)?.groupValues?.get(1)
+                    ?: continue
                 val iframe = runCatching {
-                    Base64.getDecoder().decode(packed).toString(Charsets.UTF_8)
+                    decodeBase64(packed).toString(Charsets.UTF_8)
                 }.getOrNull() ?: continue
                 val src = Jsoup.parse(iframe).selectFirst("iframe")?.attr("src")?.ifBlank { null } ?: continue
                 val wrapper = src.replace("&amp;", "&")
@@ -325,7 +380,10 @@ class AnimixPlayProvider : MainAPI() {
         val html = runCatching {
             app.get(wrapperUrl, headers = mapOf("User-Agent" to USER_AGENT, "Referer" to referer)).text
         }.getOrNull() ?: return null
+        // The player page holds exactly one iframe; accept any class as a
+        // fallback in case the class name ever changes.
         return Jsoup.parse(html).selectFirst("iframe.player-iframe")?.attr("src")?.ifBlank { null }
+            ?: Jsoup.parse(html).selectFirst("iframe[src]")?.attr("src")?.ifBlank { null }
     }
 
     // "HOSHI" -> "Hoshi", "VIDSTREAM-1" -> "Vidstream-1", "HD-2" -> "HD-2"
@@ -360,7 +418,16 @@ class AnimixPlayProvider : MainAPI() {
             }
         }
 
-        for (button in doc.serverButtons()) {
+        var buttons = doc.serverButtons()
+        if (buttons.isEmpty()) {
+            // Fallback when no button was understood: the page also carries the
+            // iframe of the currently selected server, use it as a single entry.
+            doc.selectFirst("iframe[src]")?.attr("src")?.takeIf { it.startsWith("http") }?.let {
+                buttons = listOf(ServerButton("Server", "SUB", it.replace("&amp;", "&")))
+            }
+        }
+
+        for (button in buttons) {
             val display = "${prettyLabel(button.label)} (${button.audio})"
             runCatching {
                 if (button.wrapperUrl.contains("source=blogger")) {
@@ -374,7 +441,9 @@ class AnimixPlayProvider : MainAPI() {
                             hoshi.getUrl(embed, "$mainUrl/", subtitleCallback, unique, display)
                         embed.contains("megaplay.su", true) ->
                             megaPlaySu.getUrl(embed, "$mainUrl/", subtitleCallback, unique, display)
-                        embed.contains("megaplay.buzz", true) ->
+                        // megaplay.buzz and its mirror vidtube.site share the
+                        // same embed shape, api and keys.
+                        embed.contains("megaplay.buzz", true) || embed.contains("vidtube.site", true) ->
                             megaPlay.getUrl(embed, "$mainUrl/", subtitleCallback, unique, display)
                         else ->
                             loadExtractor(embed, "$mainUrl/", subtitleCallback, unique)

@@ -11,10 +11,38 @@ import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+
+// Minimal self contained base64 decoder (standard and url safe alphabets,
+// with or without padding). java.util.Base64 only exists from Android 8 on
+// and android.util.Base64 does not exist on the JVM, so this keeps the
+// plugin working on every device and in every environment.
+internal fun decodeBase64(input: String): ByteArray {
+    val table = HashMap<Char, Int>(64)
+    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for ((index, c) in alphabet.withIndex()) table[c] = index
+    var buffer = 0
+    var bits = 0
+    val out = ArrayList<Byte>(input.length)
+    for (c in input) {
+        if (c == '=' || c.isWhitespace()) continue
+        val mapped = when (c) {
+            '-' -> '+'
+            '_' -> '/'
+            else -> c
+        }
+        val value = table[mapped] ?: throw IllegalArgumentException("invalid base64 character: $c")
+        buffer = (buffer shl 6) or value
+        bits += 6
+        if (bits >= 8) {
+            bits -= 8
+            out.add(((buffer shr bits) and 0xFF).toByte())
+        }
+    }
+    return out.toByteArray()
+}
 
 // "/sub" or "/dub" at the end of an embed path.
 private fun audioOf(embedUrl: String): String {
@@ -244,7 +272,7 @@ class FastPlayer : ExtractorApi() {
                 emit(file, qualityFromLabel(source.optString("label")))
             }
         } else {
-            val file = Regex("""var\s+fileUrl\s*=\s*"([^"]+)"""")
+            val file = Regex("""var\s+fileUrl\s*=\s*"([^"]+)"\s*;?""")
                 .find(html)?.groupValues?.get(1)?.ifBlank { null } ?: return
             emit(file, Qualities.Unknown.value)
         }
@@ -278,7 +306,7 @@ class MegaPlaySu : ExtractorApi() {
         val linkName = display ?: name
         val html = app.get(url, headers = browserHeaders(referer ?: "$mainUrl/")).text
 
-        val file = Regex("""file:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.ifBlank { null } ?: return
+        val file = Regex("""file:\s*["']([^"']+)["']""").find(html)?.groupValues?.get(1)?.ifBlank { null } ?: return
 
         callback.invoke(
             newExtractorLink(name, linkName, url = file, type = ExtractorLinkType.M3U8) {
@@ -293,14 +321,16 @@ class MegaPlaySu : ExtractorApi() {
 // ---------------------------------------------------------------------------
 // MegaPlay  (site servers "VIDSTREAM-1", "VIDSTREAM-2", "HD-1", "HD-2", "MEGAPLAY")
 // ---------------------------------------------------------------------------
-// Embed shapes:
+// Embed shapes (megaplay.buzz and its mirror vidtube.site):
 //   megaplay.buzz/stream/s-2/{id}/{sub|dub}[?s=tcdn|bcdn]
 //   megaplay.buzz/videojs/stream/s-2/{id}/{sub|dub}
 //   megaplay.buzz/stream/ani/{malId}/{episode}/{sub|dub}
+//   vidtube.site/stream/s-2/{id}/{sub|dub}
 // 1. The embed page holds data-id="{fileId}".
 // 2. getSources?id={fileId}  (path prefix depends on the embed, the videojs
 //    player lives under /videojs/, everything else under /stream/).
 // 3. The response "enc" field is base64url AES-256-CBC -> { file: master m3u8 }.
+//    Both hosts share the same fixed key / iv.
 // 4. "tracks" carries the subtitles (thumbnail tracks are skipped).
 class MegaPlay : ExtractorApi() {
     override var name = "MegaPlay"
@@ -382,7 +412,7 @@ class MegaPlay : ExtractorApi() {
         val ivBytes = aesIv.toByteArray(Charsets.UTF_8).copyOf(16)
         val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
-        val data = Base64.getUrlDecoder().decode(enc.trim().trimEnd('='))
+        val data = decodeBase64(enc.trim())
         String(cipher.doFinal(data), Charsets.UTF_8)
     }.getOrNull()
 }
